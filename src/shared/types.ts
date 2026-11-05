@@ -43,6 +43,8 @@ export interface Store {
   rules: StoreRules | null
   /** Groups that appeared after the review, kept for now and awaiting a decision. */
   newGroups: NewGroup[]
+  /** When a store-wide jump in prices began being held back as a bad read. */
+  priceHold: string | null
   productCount: number
   createdAt: string
 }

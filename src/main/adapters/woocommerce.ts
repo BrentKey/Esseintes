@@ -17,6 +17,8 @@ interface WooProduct {
     currency_code: string
     currency_minor_unit: number
   }
+  sku?: string
+  on_sale?: boolean
   images: { src: string }[]
   categories: { name: string }[]
   tags: { name: string }[]
@@ -35,8 +37,12 @@ function money(value: string, minor: number): number {
 
 function toRaw(p: WooProduct): RawProduct {
   const minor = p.prices?.currency_minor_unit ?? 2
-  const price = money(p.prices?.price, minor)
+  // Currency plugins can leave the feed's `price` converted at some other rate
+  // (Kardo's reads 95%, or 47%, of what its site charges). The regular and sale
+  // prices are the ones the store shows, and `on_sale` says which applies.
   const regular = money(p.prices?.regular_price, minor)
+  const sale = money(p.prices?.sale_price, minor)
+  const price = (p.on_sale ? sale : regular) || money(p.prices?.price, minor)
   const sizeAttr = (p.attributes ?? []).find((a) => isSizeOption(a.name))
   // Categories like "Men" / "Womens Knitwear" act as the store's gender sections.
   const genders = new Set((p.categories ?? []).map((c) => collectionGender('', decode(c.name))).filter(Boolean))
@@ -63,6 +69,7 @@ function toRaw(p: WooProduct): RawProduct {
       const terms = (p.attributes ?? []).find((a) => a !== sizeAttr && /colou?r/i.test(a.name))?.terms ?? []
       return terms.length === 1 ? decode(terms[0].name) : null
     })(),
+    sku: decode(p.sku ?? ''),
     available: p.is_in_stock,
     collectionGender: gender
   }

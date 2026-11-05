@@ -10,6 +10,7 @@ import type { Adapter, RawProduct } from './adapters/types'
 import { woocommerce } from './adapters/woocommerce'
 import { type NewAlert, wishlistAlerts } from './alerts'
 import { brandResolver } from './brands'
+import { settleColourways } from './colourways'
 import { classifyCategory, classifyGender, isKids } from './classify'
 import { colourName, describe } from './details'
 import * as db from './db'
@@ -17,6 +18,7 @@ import { PROFILE_VERSION, profileStore } from './profile'
 import { applyRules, groupKey } from './review'
 import { mapLimit } from './http'
 import { refreshRates } from './currency'
+import { PRICE_HOLD_MS, priceShock } from './pricecheck'
 import { detectPromotions } from './promotions'
 
 const ADAPTERS: Adapter[] = [auralee, shopify, woocommerce, depict, adss, ebisumart, generic]
@@ -32,6 +34,8 @@ const LOOK_TITLE = /^(\S+\s+){0,4}look \d+$/i
 const PLACEHOLDER_PRICE = 10_000_000
 const notForSale = (raw: RawProduct) =>
   raw.price >= PLACEHOLDER_PRICE || LOOKBOOK.test(raw.productType) || LOOK_TITLE.test(raw.title.trim())
+// Stores' own test listings ("TEST060", "Testing Bucket Hat").
+const TEST_LISTING = /^(test\d*|testing\b.*)$/i
 const NOT_A_PRODUCT = /\b(gift ?cards?|e-?gift|gift ?vouchers?|gift ?certificates?|shipping protection|route package protection|prescription lens(es)?|custom lens(es)?|lens (upgrade|option)s?|blue light filter lens(es)?|rox_lens)\b/i
 
 let status: SyncStatus = { running: false, currentStore: null, completed: 0, total: 0, lastRunAt: null, results: [] }
@@ -86,6 +90,7 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
     const listed = fetched.products.filter(
       (raw) =>
         !NOT_A_PRODUCT.test(`${raw.productType} ${raw.title}`) &&
+        !TEST_LISTING.test(raw.title.trim()) &&
         // Listings without a single photo are placeholders or spare parts.
         raw.images.length > 0 &&
         // Children's lines are never collected.
@@ -122,6 +127,8 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
       if (!byId.has(id)) grouped.push({ ...toStored(store, raw, id, currency, brandOf(raw.brand)), groupKey: groupKey('notForSale', '') })
     }
 
+    settleColourways(grouped)
+
     // A new store's first read is held for the user to review; nothing reaches the feed yet.
     if (store.review) {
       db.holdForReview(store.id, grouped)
@@ -139,6 +146,17 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
       const unwanted = settings.gender === 'men' ? 'women' : settings.gender === 'women' ? 'men' : null
       wanted = grouped.filter((p) => !p.groupKey.startsWith('notForSale') && p.gender !== unwanted)
     }
+    // A read where most prices jumped together is held back: pieces keep their last
+    // good price, and new ones wait for the next read. If it lasts, it's genuine.
+    const shocked = priceShock(wanted, existing)
+    const holdingSince = shocked ? (store.priceHold ?? new Date().toISOString()) : null
+    if (holdingSince !== store.priceHold) db.updateStore(store.id, { priceHold: holdingSince })
+    if (holdingSince && Date.now() - new Date(holdingSince).getTime() < PRICE_HOLD_MS) {
+      wanted = wanted.flatMap((p) => {
+        const prev = existing.get(p.id)
+        return prev ? [{ ...p, price: prev.price, compareAtPrice: prev.compare_at_price, currency: prev.currency }] : []
+      })
+    }
     const seen = new Set<string>()
 
     db.transaction(() => {
@@ -147,7 +165,7 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
         seen.add(id)
         const prev = existing.get(id)
         const next = { ...stored, position: seen.size }
-        const { priceDropped } = db.upsertProduct(next, initial, prev, sourceChanged)
+        const { priceDropped } = db.upsertProduct(next, initial, prev, sourceChanged || shocked)
         // Restocks are judged against the size saved with the item, else the user's sizes.
         if (prev && favorites.has(id)) {
           const size = favorites.get(id)
@@ -263,6 +281,7 @@ function toStored(store: Store, raw: RawProduct, id: string, currency: string, b
     compareAtPrice: raw.compareAtPrice,
     currency: raw.currency ?? currency,
     sizes: foldRxSizes(raw.sizes),
+    sku: raw.sku ?? null,
     colors: raw.colors ?? [],
     modelKey: `${store.id}|${category}|${gender}|${base}`,
     colorLabel: colour,

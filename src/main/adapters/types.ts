@@ -19,6 +19,8 @@ export interface RawProduct {
   colors: Colorway[]
   /** The colour's name when the product comes in just one (from a single colour option). */
   colour?: string | null
+  /** The store's code for the listing, which often names its colour. */
+  sku?: string | null
   available: boolean
   /** Gender implied by the store collection the product was found in. */
   collectionGender: Gender | null

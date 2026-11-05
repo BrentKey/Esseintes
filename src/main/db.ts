@@ -178,6 +178,7 @@ export function openDb(file: string) {
   ensureColumn('products', 'group_key', 'TEXT')
   ensureColumn('products', 'details', 'TEXT')
   ensureColumn('products', 'page_details', 'TEXT')
+  ensureColumn('stores', 'price_hold', 'TEXT')
   runOnce('reset-price-history-2026-09-27', () => {
     // Earlier versions recorded prices from mis-read catalogues; start the history
     // again from each product's current price.
@@ -195,6 +196,19 @@ export function openDb(file: string) {
     // recorded under the old rule were sizes coming back into stock.
     db.exec('UPDATE stores SET source = NULL')
     db.exec("UPDATE products SET price_dropped_at = NULL, previous_price = NULL WHERE store_id IN (SELECT id FROM stores WHERE url LIKE '%oliverpeoples.com%')")
+  })
+  runOnce('woocommerce-price-field-2026-11-05', () => {
+    // WooCommerce prices came from a feed field that Kardo's currency plugin distorts,
+    // and on Oct 24 the feed briefly served rupees: nothing since then was a real
+    // change. Back to the last good price; the next read records any real one.
+    const woo = "store_id IN (SELECT id FROM stores WHERE platform = 'woocommerce')"
+    const since = '2026-10-24'
+    db.prepare(`DELETE FROM price_history WHERE recorded_at >= ? AND product_id IN (SELECT id FROM products WHERE ${woo})`).run(since)
+    db.exec(`UPDATE products SET
+        price = COALESCE((SELECT h.price FROM price_history h WHERE h.product_id = products.id ORDER BY h.recorded_at DESC LIMIT 1), price),
+        compare_at_price = (SELECT h.compare_at_price FROM price_history h WHERE h.product_id = products.id ORDER BY h.recorded_at DESC LIMIT 1)
+      WHERE ${woo}`)
+    db.prepare(`UPDATE products SET price_dropped_at = NULL, previous_price = NULL WHERE price_dropped_at >= ? AND ${woo}`).run(since)
   })
   db.exec('CREATE INDEX IF NOT EXISTS products_model ON products(model_key)')
   // Clear "just reduced" flags left by exchange-rate wobble before markdowns needed to be 5%+.
@@ -302,6 +316,7 @@ function rowToStore(r: any): Store {
     review: r.review ?? null,
     rules: r.rules ? JSON.parse(r.rules) : null,
     newGroups: r.new_groups ? JSON.parse(r.new_groups) : [],
+    priceHold: r.price_hold ?? null,
     productCount: r.product_count ?? 0,
     createdAt: r.created_at
   }
@@ -326,7 +341,7 @@ export function updateStore(id: number, patch: Record<string, unknown>) {
   const cols: Record<string, string> = {
     name: 'name', gender: 'gender', enabled: 'enabled', platform: 'platform',
     currency: 'currency', lastSyncedAt: 'last_synced_at', lastError: 'last_error', scope: 'scope', source: 'source', profile: 'profile',
-    review: 'review', rules: 'rules', newGroups: 'new_groups'
+    review: 'review', rules: 'rules', newGroups: 'new_groups', priceHold: 'price_hold'
   }
   for (const [k, v] of Object.entries(patch)) {
     if (!cols[k] || v === undefined) continue
@@ -454,11 +469,13 @@ export interface StoredProductInput {
   groupKey?: string | null
   /** Colour, composition, origin and size guides found in the description. */
   details?: ProductFacts
+  /** The store's code for the listing, used to sort out colourways; not stored. */
+  sku?: string | null
 }
 
 export function existingProducts(storeId: number) {
   const rows = db
-    .prepare('SELECT id, external_id, url, price, compare_at_price, sizes, colors, available, removed_at FROM products WHERE store_id = ?')
+    .prepare('SELECT id, external_id, url, price, compare_at_price, currency, sizes, colors, available, removed_at FROM products WHERE store_id = ?')
     .all(storeId) as any[]
   return new Map(rows.map((r) => [r.id as string, r]))
 }
@@ -915,9 +932,12 @@ function modelColourways(r: any): ModelColourway[] {
     .prepare(`${productSelect} WHERE p.removed_at IS NULL AND ${r.model_key ? 'p.model_key = ?' : 'p.id = ?'} ORDER BY p.available DESC, p.position`)
     .all(r.model_key ?? r.id) as any[]).map(rowToProduct)
   const out: ModelColourway[] = []
+  // A colour offered by several listings of a piece is still one colour.
+  const seen = new Set<string>()
+  const fresh = (name: string | null) => !name || (!seen.has(name.toLowerCase()) && !!seen.add(name.toLowerCase()))
   for (const s of siblings) {
     if (s.colors.length > 1) {
-      for (const c of s.colors)
+      for (const c of s.colors.filter((c) => fresh(c.name)))
         out.push({
           productId: s.id,
           name: c.name,
@@ -926,7 +946,7 @@ function modelColourways(r: any): ModelColourway[] {
           available: c.available && s.available,
           isNew: s.newColor === c.name || (s.isNew && !s.newColor)
         })
-    } else {
+    } else if (fresh(s.colorLabel ?? s.colors[0]?.name ?? null)) {
       out.push({
         productId: s.id,
         name: s.colorLabel ?? s.colors[0]?.name ?? null,

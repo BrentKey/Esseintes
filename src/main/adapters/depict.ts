@@ -1,7 +1,8 @@
 import { load } from 'cheerio'
 import type { Gender, Size } from '@shared/types'
 import { collectionCategory, collectionGender, isKids } from '../classify'
-import { fetchJson, fetchText, HttpError, postJson, sleep } from '../http'
+import * as db from '../db'
+import { fetchText, HttpError, postJson, sleep, tryFetchJson } from '../http'
 import { parseProduct } from './generic'
 import { wanted } from './gentle'
 import type { Adapter, FetchResult, RawProduct } from './types'
@@ -53,25 +54,64 @@ interface Storefront {
   urlMarket: string | null
   market: string
   merchant: string
+  /** Depict locales are "en_US" for some stores and plain "en" for others. */
+  locale: string
+  listings: Listing[]
 }
 
-/** The storefront's market and the Depict merchant id from its script bundle. */
+// How site builds name the merchant: `merchant:"oas"` in older bundles,
+// `getDepictMerchant",0,function(){return"oas"}` in Turbopack ones.
+const MERCHANT = [/merchant:"([\w-]+)"/g, /merchant"?,\d+,function\(\)\{return"([\w-]+)"\}/gi]
+const merchantsIn = (text: string) => MERCHANT.flatMap((re) => [...text.matchAll(re)].map((m) => m[1]))
+const MAX_SCRIPTS = 80
+
+/**
+ * Merchant ids worth trying: the one that worked last time, those named in the
+ * page or its scripts, then guesses from the store's address ("oas" for
+ * oascompany.com). Sites rebuild and move their scripts; the id rarely changes.
+ */
+async function* merchants(saved: string | undefined, html: string, origin: string): AsyncGenerator<string> {
+  if (saved) yield saved
+  yield* merchantsIn(html)
+  const scripts = [...new Set(html.match(/\/(?:static\/js\/main\.[\w.-]+|_next\/static\/[^"'\\\s]+?)\.js/g) ?? [])]
+  // The app script first: that's where most builds keep their configuration.
+  scripts.sort((a, b) => Number(/_app-|main\./.test(b)) - Number(/_app-|main\./.test(a)))
+  for (const script of scripts.slice(0, MAX_SCRIPTS)) {
+    try {
+      yield* merchantsIn(await fetchText(`${origin}${script}`, '*/*', 0))
+    } catch {
+      /* try the next one */
+    }
+    await sleep(100)
+  }
+  const stem = new URL(origin).hostname.replace(/^www\./, '').split('.')[0]
+  yield stem
+  yield stem.replace(/(company|store|shop|official|online|clothing)$/, '')
+}
+
+/** The storefront's market, and the Depict merchant that has listings for it. */
 async function storefront(base: string): Promise<Storefront> {
   const html = await fetchText(base)
   // The homepage redirects to the visitor's country version; its canonical link says which.
   const canonical = load(html)('link[rel="canonical"]').attr('href')
   const url = new URL(canonical || base, base)
   const urlMarket = url.pathname.split('/').filter(Boolean)[0]?.toLowerCase() ?? null
-  // React builds ship the merchant in main.*.js, Next.js builds in the _app chunk.
-  let merchant: string | undefined
-  for (const bundle of html.match(/\/(?:static\/js\/main\.[\w.-]+|_next\/static\/chunks\/pages\/_app-[\w.-]+)\.js/g) ?? []) {
-    merchant = (await fetchText(`${url.origin}${bundle}`, '*/*')).match(/merchant:"([\w-]+)"/)?.[1]
-    if (merchant) break
-  }
-  if (!merchant) throw new Error('Couldn’t find the store’s product listing service.')
   // Stores without a country in their URLs (a "global" site) list under Depict's "us" market.
   const market = urlMarket && /^[a-z]{2}$/.test(urlMarket) ? urlMarket : 'us'
-  return { root: url.origin, urlMarket: urlMarket && /^[a-z]{2}(-[a-z]+)?$/.test(urlMarket) ? urlMarket : null, market, merchant }
+  const cache = `${new URL(base).host}#depict`
+  const saved = db.detailCache(cache).get('merchant')?.data as string | undefined
+  const tried = new Set<string>()
+  for await (const merchant of merchants(saved, html, url.origin)) {
+    if (!merchant || tried.has(merchant)) continue
+    tried.add(merchant)
+    for (const locale of ['en_US', 'en']) {
+      const listings = (await tryFetchJson<Listing[]>(`${API}/listings?merchant=${merchant}&market=${market}&locale=${locale}`)) ?? []
+      if (!Array.isArray(listings) || !listings.length) continue
+      if (merchant !== saved) db.saveDetail(cache, 'merchant', merchant)
+      return { root: url.origin, urlMarket: urlMarket && /^[a-z]{2}(-[a-z]+)?$/.test(urlMarket) ? urlMarket : null, market, merchant, locale, listings }
+    }
+  }
+  throw new Error('Couldn’t find the store’s product listing service.')
 }
 
 function sectionGender(title: string): Gender | null {
@@ -129,7 +169,7 @@ export const depict: Adapter = {
       // React builds embed INITIAL_DEPICT_CONTEXT; Next.js builds a "depict" block in
       // their page data, though not always on the homepage, so check their app script.
       const html = await fetchText(base, 'text/html', 0)
-      if (/INITIAL_DEPICT_CONTEXT|"depict":\{/.test(html)) return true
+      if (/INITIAL_DEPICT_CONTEXT|\\?"depict\\?":\{/.test(html)) return true
       const app = html.match(/\/_next\/static\/chunks\/pages\/_app-[\w.-]+\.js/)?.[0]
       return !!app && /api\.depict\.ai[\s\S]*merchant:"[\w-]+"|merchant:"[\w-]+"[\s\S]*api\.depict\.ai/.test(await fetchText(new URL(app, base).toString(), '*/*', 0))
     } catch {
@@ -139,18 +179,7 @@ export const depict: Adapter = {
 
   async fetchAll(base, onProgress): Promise<FetchResult> {
     const store = await storefront(base)
-    const { merchant, market } = store
-    // Depict locales are "en_US" for some stores and plain "en" for others.
-    let locale = ''
-    let listings: Listing[] = []
-    for (const l of ['en_US', 'en']) {
-      listings = await fetchJson<Listing[]>(`${API}/listings?merchant=${merchant}&market=${market}&locale=${l}`)
-      if (listings.length) {
-        locale = l
-        break
-      }
-    }
-    if (!locale) throw new Error('Couldn’t read the store’s product listings.')
+    const { merchant, market, locale, listings } = store
 
     const byId = new Map<string, RawProduct>()
     let complete = true
