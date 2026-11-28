@@ -116,7 +116,7 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
     }
     // The store's own structure settles what the products' words leave open (see profile.ts).
     const rawById = new Map(products.map((r) => [`${store.id}:${r.externalId}`, r]))
-    const items = [...byId.entries()].map(([id, p]) => ({ p, gender: p.gender as Gender, category: p.category, section: rawById.get(id)!.collectionGender, title: p.title, model: pieceOf(p.title) }))
+    const items = [...byId.entries()].map(([id, p]) => ({ p, gender: p.gender as Gender, category: p.category, section: rawById.get(id)!.collectionGender, title: p.title, model: pieceOf(p.title), sizes: p.sizes.map((s) => s.label) }))
     const profile = profileStore(items, lookbook.length)
     for (const i of items) i.p.gender = i.gender
     const storeGender = profile.storeGender
