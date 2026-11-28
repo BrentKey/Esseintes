@@ -199,7 +199,8 @@ export const depict: Adapter = {
         try {
           data = await postJson<ListingPage>(`${API}/listings/${id}/products`, filters ? { ...body, filters } : body)
         } catch (e) {
-          if (!(e instanceof HttpError && e.status === 422 && filters)) throw e
+          // Stores without that field refuse the filter (422 before, 400 since Nov 2026).
+          if (!(e instanceof HttpError && (e.status === 400 || e.status === 422) && filters)) throw e
           filters = undefined
           data = await postJson<ListingPage>(`${API}/listings/${id}/products`, body)
         }

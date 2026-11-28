@@ -844,6 +844,9 @@ img {
   display: flex;
   align-items: center;
   justify-content: center;
+  /* The header beneath is a window-drag area, which would otherwise take
+     clicks meant for the close button even under this overlay. */
+  -webkit-app-region: no-drag;
 }
 .lightbox-stage {
   width: calc(100vw - 160px);
@@ -874,8 +877,15 @@ img {
   color: var(--ink);
 }
 .lightbox-close {
-  top: 36px;
+  top: 32px;
   right: 16px;
+  /* A generous, centred target: the × glyph sits off-centre in its line box. */
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  z-index: 1;
 }
 .lightbox-nav {
   top: 50%;
