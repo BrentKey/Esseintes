@@ -2,21 +2,19 @@ import { departmentOf } from '@shared/categories'
 import type { Gender, StoreProfile } from '@shared/types'
 
 /** Bump when the rules below change, so the next sync may retire what the old ones kept. */
-export const PROFILE_VERSION = 3
+export const PROFILE_VERSION = 4
 
 // A store "has" men's or women's sections once they hold this many items; fewer
 // is a gift guide or a one-off edit, not a department.
 const MIN_SECTION_ITEMS = 5
-// A category's men's sizing is known once this many men's-section pieces in it have numeric sizes.
-const MIN_SIZED_REFERENCE = 8
-// A size is typical of the men's pieces when at least this share of them come in it.
-const TYPICAL_SHARE = 0.2
-// Garments where men's and women's numbering tell them apart (EU tailoring 44–58 vs 36–44).
-// Not shoes: a men's store's small sizes are legitimately rare.
-const SIZED_DEPARTMENTS = ['Clothing']
-// European tailoring sizes (even, 34–64). Waist (28–36) and collar (37–46) sizes
-// are other systems: comparing across them says nothing about who a piece is for.
-const EU_SIZE = (s: string) => /^\d{2}$/.test(s) && Number(s) % 2 === 0 && Number(s) >= 34 && Number(s) <= 64
+// A family of product codes is learned once it has this many pieces, and only
+// at a store whose own men's section names at least MIN_NAMED_MEN pieces.
+const MIN_FAMILY = 10
+const MIN_NAMED_MEN = 20
+// The other families must be at least this well represented in the men's section.
+const MEN_SHARE_ELSEWHERE = 0.25
+const CODE_DEPARTMENTS = ['Clothing', 'Shoes']
+const CODE_POSITIONS = 6
 const SAYS_MEN = /\b(men|mens|man|men’s|men's|uomo|homme)\b/i
 
 export interface ProfileItem {
@@ -28,8 +26,20 @@ export interface ProfileItem {
   title: string
   /** The piece without its colour ("rhein flare pant"), shared by its other colourways; '' when the title names no colour. */
   model: string
-  /** Size labels, for comparing against the store's men's sizing. */
-  sizes: string[]
+  /** The parts of the store's product code ("25p", "2d1", "zd0333"…), when it has one. */
+  code: string[]
+  /** In a section whose own name says men's ("Uomo"), the surest men's label. */
+  namedMen: boolean
+}
+
+/**
+ * The parts of a product code: the SKU, else a code ending the product's address
+ * ("…-blue-25p_2d1_zd0333_sa0534_00_0780"). Only parts with a digit count.
+ */
+export function codeParts(handle: string, sku?: string | null): string[] {
+  const tail = handle.split('-').pop() ?? ''
+  const source = tail.split('_').length >= 3 ? tail.split('_') : (sku ?? '').split(/[-_\s/]+/)
+  return source.length >= 3 ? source.map((p) => (/\d/.test(p) ? p.toLowerCase() : '')) : []
 }
 
 /**
@@ -45,13 +55,12 @@ export interface ProfileItem {
  *    An unlabelled piece whose other colourways all sit in the same side's
  *    sections is that side's too ("Rhein Flare Pant in Burnt Sienna Suede"
  *    when the Ivory one is under Women › Pants).
- *    A garment whose sizes mostly fall outside those typical of the store's
- *    men's pieces in the same category is women's, even inside a broad men's
- *    section: Boglioli files its women's blazers (36–44) in sections its menu
- *    puts under "Man", where the men's blazers run 46–58. Each store's own
- *    men's sizing is the yardstick, so men's suits in US 36–46 at a store that
- *    sells them that way aren't affected, and shirts (collar 37–46 against
- *    women's 38–42) overlap and stay as they are.
+ *    Product codes: stores often build a line into every code (Boglioli's
+ *    "…25p_2d1_zd0333…": men's lines start with 1, women's with 2). A family of
+ *    codes (same position, same leading character) with many pieces and not
+ *    one in the store's own named men's section, while the other families are
+ *    well represented there, is a women's line, even where a menu files those
+ *    pieces under a men's heading. Only the largest such family counts.
  * 2. A store whose labelled items are almost all one gender sells to that
  *    gender; its unlabelled items follow.
  * 3. Otherwise only each product's own words, which are already applied.
@@ -80,34 +89,13 @@ export function profileStore(items: ProfileItem[], notForSale: number): StorePro
     const side = new Set(siblings.map((o) => o.section).filter((g): g is Gender => !!g))
     if (side.size === 1 && !side.has('unisex')) i.gender = [...side][0]
   }
-  // The sizes typical of each category's men's-section pieces.
-  // A piece's sizes when all of them are European tailoring sizes.
-  const numeric = (sizes: string[]) => {
-    const all = [...new Set(sizes.map((s) => s.trim()).filter((s) => /^\d/.test(s)))]
-    return all.length && all.every(EU_SIZE) ? all : []
-  }
-  const reference = new Map<string, { counts: Map<string, number>; pieces: number }>()
-  for (const i of items) {
-    if (i.section !== 'men' || !SIZED_DEPARTMENTS.includes(departmentOf(i.category))) continue
-    const sized = numeric(i.sizes)
-    if (!sized.length) continue
-    const ref = reference.get(i.category) ?? reference.set(i.category, { counts: new Map(), pieces: 0 }).get(i.category)!
-    ref.pieces++
-    for (const s of sized) ref.counts.set(s, (ref.counts.get(s) ?? 0) + 1)
-  }
-  for (const i of items) {
-    if (!(i.gender === 'unknown' || (i.gender === 'men' && i.section === 'men')) || (i.section && i.section !== 'men') || SAYS_MEN.test(i.title)) continue
-    const ref = reference.get(i.category)
-    const sized = numeric(i.sizes)
-    if (!ref || ref.pieces < MIN_SIZED_REFERENCE || !sized.length) continue
-    // Women's is smaller: most of the piece's sizes below every size typical of the men's.
-    const typical = [...ref.counts].filter(([, n]) => n >= ref.pieces * TYPICAL_SHARE).map(([s]) => Number(s))
-    if (typical.length < 3) continue
-    const smallest = Math.min(...typical)
-    // One size left (the rest sold through) only counts when it's well below: 40 against 46.
-    const below = sized.length === 1 ? Number(sized[0]) <= smallest - 4 : sized.filter((s) => Number(s) < smallest).length > sized.length / 2
-    if (below) i.gender = 'women'
-  }
+  const womenCode = womensCodeFamily(items)
+  if (womenCode)
+    for (const i of items) {
+      if (!(i.gender === 'unknown' || (i.gender === 'men' && i.section === 'men')) || i.namedMen || SAYS_MEN.test(i.title)) continue
+      if (!CODE_DEPARTMENTS.includes(departmentOf(i.category))) continue
+      if (i.code[womenCode.position]?.startsWith(womenCode.lead)) i.gender = 'women'
+    }
   for (const i of items)
     if (i.gender === 'unknown' && !i.section && menDepartments.includes(departmentOf(i.category))) i.gender = 'women'
 
@@ -123,8 +111,32 @@ export function profileStore(items: ProfileItem[], notForSale: number): StorePro
     inNeither,
     menDepartments,
     storeGender,
-    notForSale
+    notForSale,
+    womenCode: womenCode ? `part ${womenCode.position + 1} starting “${womenCode.lead}”` : null
   }
+}
+
+/** The family of product codes that marks women's pieces at this store, if one stands out. */
+function womensCodeFamily(items: ProfileItem[]): { position: number; lead: string } | null {
+  if (items.filter((i) => i.namedMen).length < MIN_NAMED_MEN) return null
+  let best: { position: number; lead: string; size: number } | null = null
+  for (let position = 0; position < CODE_POSITIONS; position++) {
+    const families = new Map<string, { n: number; men: number }>()
+    for (const i of items) {
+      const part = i.code[position]
+      if (!part) continue
+      const f = families.get(part[0]) ?? families.set(part[0], { n: 0, men: 0 }).get(part[0])!
+      f.n++
+      if (i.namedMen) f.men++
+    }
+    const total = [...families.values()].reduce((a, f) => ({ n: a.n + f.n, men: a.men + f.men }), { n: 0, men: 0 })
+    for (const [lead, f] of families) {
+      const others = { n: total.n - f.n, men: total.men - f.men }
+      if (f.n < MIN_FAMILY || f.men > 0 || !others.n || others.men / others.n < MEN_SHARE_ELSEWHERE) continue
+      if (!best || f.n > best.size) best = { position, lead, size: f.n }
+    }
+  }
+  return best && { position: best.position, lead: best.lead }
 }
 
 /**

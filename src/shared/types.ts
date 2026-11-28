@@ -130,6 +130,8 @@ export interface StoreProfile {
   storeGender: 'men' | 'women' | null
   /** Items set aside as not for sale (lookbook pages, placeholder listings). */
   notForSale: number
+  /** The product-code family read as the store's women's line, if one was found. */
+  womenCode?: string | null
 }
 
 export interface Product {

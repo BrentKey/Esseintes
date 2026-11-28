@@ -219,7 +219,7 @@ async function collectionIds(base: string, handle: string, count: number | null)
  */
 async function genderMembership(
   base: string
-): Promise<{ genders: Map<number, Gender>; kids: Set<number>; categories: Map<number, string> }> {
+): Promise<{ genders: Map<number, Gender>; kids: Set<number>; categories: Map<number, string>; namedMen: Set<number> }> {
   const collections: ShopifyCollection[] = []
   for (let page = 1; page <= 4; page++) {
     const data = await tryFetchJson<{ collections: ShopifyCollection[] }>(`${base}/collections.json?limit=250&page=${page}`)
@@ -251,7 +251,7 @@ async function genderMembership(
     )
     .slice(0, MAX_CATEGORY_COLLECTIONS)
 
-  const jobs: { handle: string; label: 'men' | 'women' | 'kids' | 'category'; cat?: string; size?: number }[] = [
+  const jobs: { handle: string; label: 'men' | 'women' | 'kids' | 'category' | 'named'; cat?: string; size?: number }[] = [
     ...categoryJobs,
     ...largest((c) => collectionGender(c.handle, c.title) === 'men', MAX_COLLECTIONS_PER_GENDER).map((c) => ({ handle: c.handle, label: 'men' as const })),
     ...largest((c) => collectionGender(c.handle, c.title) === 'women', MAX_COLLECTIONS_PER_GENDER).map((c) => ({ handle: c.handle, label: 'women' as const })),
@@ -271,16 +271,24 @@ async function genderMembership(
     jobs.length = 0
     jobs.push(...keep, ...linked.slice(0, MAX_MENU_COLLECTIONS_PER_GENDER).map((c) => ({ handle: c.handle, label: g })))
   }
+  // The sections whose own name says men's ("Uomo", "Mens Knitwear"), as opposed to
+  // ones a menu merely files under a men's heading: the surest men's labels there are.
+  const namedJobs = largest((c) => collectionGender(c.handle, c.title) === 'men', MAX_COLLECTIONS_PER_GENDER).map((c) => ({ handle: c.handle, label: 'named' as const }))
+  jobs.push(...namedJobs.filter((n) => !jobs.some((j) => j.handle === n.handle && j.label === 'men')))
+  const namedHandles = new Set(namedJobs.map((j) => j.handle))
 
   const found = new Map<number, Set<'men' | 'women'>>()
   const kids = new Set<number>()
+  const namedMen = new Set<number>()
   // For each product, the category of the smallest (most specific) collection it's in.
   const categories = new Map<number, { cat: string; size: number }>()
   const counts = new Map(collections.map((c) => [c.handle, c.products_count ?? null]))
   await mapLimit(jobs, COLLECTION_CONCURRENCY, async ({ handle, label, cat, size }) => {
     try {
       for (const id of await collectionIds(base, handle, counts.get(handle) ?? null)) {
-        if (label === 'kids') kids.add(id)
+        if (namedHandles.has(handle)) namedMen.add(id)
+        if (label === 'named') (found.get(id) ?? found.set(id, new Set()).get(id)!).add('men')
+        else if (label === 'kids') kids.add(id)
         else if (label === 'category') {
           const prev = categories.get(id)
           if (!prev || size! < prev.size) categories.set(id, { cat: cat!, size: size! })
@@ -293,7 +301,7 @@ async function genderMembership(
 
   const map = new Map<number, Gender>()
   for (const [id, set] of found) map.set(id, set.size === 2 ? 'unisex' : [...set][0])
-  return { genders: map, kids, categories: new Map([...categories].map(([id, c]) => [id, c.cat])) }
+  return { genders: map, kids, categories: new Map([...categories].map(([id, c]) => [id, c.cat])), namedMen }
 }
 
 const COLOUR_OPTION = /\b(colou?rs?|colou?rways?|couleurs?|coloris|colori|colore|farben?|colou?res)\b/i
@@ -544,10 +552,11 @@ export const shopify: Adapter = {
     const { products, complete } = await fetchCollection(root, '', onProgress)
     // Collections are looked up on the main site: translated handles (e.g. Boglioli's
     // "uomo" shown as "man" under /en-us) often return nothing in the English catalogue.
-    const { genders, kids, categories } = await genderMembership(base)
+    const { genders, kids, categories, namedMen } = await genderMembership(base)
     const raw = (p: ShopifyProduct, photos?: string[]) => ({
       ...toRaw(root, p, currency, genders.get(p.id) ?? null, kids.has(p.id), photos),
-      storeCategory: categories.get(p.id) ?? null
+      storeCategory: categories.get(p.id) ?? null,
+      menByName: namedMen.has(p.id)
     })
     let raws = products.map((p) => raw(p))
 

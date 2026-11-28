@@ -21,6 +21,8 @@ export interface RawProduct {
   colour?: string | null
   /** The store's code for the listing, which often names its colour. */
   sku?: string | null
+  /** Found in a section whose own name says men's ("Uomo"), not just filed under a men's menu heading. */
+  menByName?: boolean
   available: boolean
   /** Gender implied by the store collection the product was found in. */
   collectionGender: Gender | null
