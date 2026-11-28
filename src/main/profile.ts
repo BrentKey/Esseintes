@@ -99,12 +99,14 @@ export function profileStore(items: ProfileItem[], notForSale: number): StorePro
     if (!(i.gender === 'unknown' || (i.gender === 'men' && i.section === 'men')) || (i.section && i.section !== 'men') || SAYS_MEN.test(i.title)) continue
     const ref = reference.get(i.category)
     const sized = numeric(i.sizes)
-    if (!ref || ref.pieces < MIN_SIZED_REFERENCE || sized.length < 2) continue
+    if (!ref || ref.pieces < MIN_SIZED_REFERENCE || !sized.length) continue
     // Women's is smaller: most of the piece's sizes below every size typical of the men's.
     const typical = [...ref.counts].filter(([, n]) => n >= ref.pieces * TYPICAL_SHARE).map(([s]) => Number(s))
     if (typical.length < 3) continue
     const smallest = Math.min(...typical)
-    if (sized.filter((s) => Number(s) < smallest).length > sized.length / 2) i.gender = 'women'
+    // One size left (the rest sold through) only counts when it's well below: 40 against 46.
+    const below = sized.length === 1 ? Number(sized[0]) <= smallest - 4 : sized.filter((s) => Number(s) < smallest).length > sized.length / 2
+    if (below) i.gender = 'women'
   }
   for (const i of items)
     if (i.gender === 'unknown' && !i.section && menDepartments.includes(departmentOf(i.category))) i.gender = 'women'
