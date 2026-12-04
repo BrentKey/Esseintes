@@ -190,6 +190,8 @@ export function menuLinks(html: string): { handle: string; gender: 'men' | 'wome
   return out
 }
 
+const UTILITY_COLLECTION = /\b(export|exports|feed|feeds|google|facebook|meta|merchant|shopping|farfetch|ssense|sitemap|hidden|test|testing)\b/i
+
 // A collection's membership is re-read when its product count changes, or after this long.
 const MEMBERSHIP_TTL_MS = 24 * 3_600_000
 
@@ -228,6 +230,11 @@ async function genderMembership(
     if (data.collections.length < 250) break
   }
 
+  // Data feeds kept as collections ("product-export-for-women-au25", Google or Farfetch
+  // feeds) aren't departments, whatever their names say.
+  const usable = collections.filter((c) => !UTILITY_COLLECTION.test(`${c.handle} ${c.title}`.replace(/[-_]/g, ' ')))
+  collections.length = 0
+  collections.push(...usable)
   const largest = (match: (c: ShopifyCollection) => boolean, n: number) =>
     collections
       .filter((c) => (c.products_count ?? 1) > 0 && match(c))
@@ -259,17 +266,24 @@ async function genderMembership(
   ]
 
   // Prefer the sections the store's own menus link to ("Men > Shirts", "Women > Dresses"):
-  // together they cover each department, where the largest few can miss pieces.
+  // together they cover each department, where the largest few can miss pieces. But when
+  // the menu's sections are thin beside the largest named one (Giuliva's menu links only
+  // accessories and a holiday edit under Women, 240 pieces, against 471 in its main
+  // women's section), the named sections are read as well.
   // A section's own name decides its gender; otherwise the menu heading above it does.
   const menu = await menuCollections(base)
+  const sizeOf = new Map(collections.map((c) => [c.handle, c.products_count ?? 0]))
   for (const g of ['men', 'women'] as const) {
     const linked = collections
       .filter((c) => menu.has(c.handle) && (c.products_count ?? 1) > 0 && (collectionGender(c.handle, c.title) ?? menu.get(c.handle)) === g)
       .sort((a, b) => (b.products_count ?? 0) - (a.products_count ?? 0))
+      .slice(0, MAX_MENU_COLLECTIONS_PER_GENDER)
     if (linked.length < 2) continue
-    const keep = jobs.filter((j) => j.label !== g)
+    const linkedTotal = linked.reduce((n, c) => n + (c.products_count ?? 0), 0)
+    const largestNamed = Math.max(0, ...jobs.filter((j) => j.label === g).map((j) => sizeOf.get(j.handle) ?? 0))
+    const keep = jobs.filter((j) => j.label !== g || linkedTotal < largestNamed)
     jobs.length = 0
-    jobs.push(...keep, ...linked.slice(0, MAX_MENU_COLLECTIONS_PER_GENDER).map((c) => ({ handle: c.handle, label: g })))
+    jobs.push(...keep, ...linked.filter((c) => !keep.some((j) => j.handle === c.handle && j.label === g)).map((c) => ({ handle: c.handle, label: g })))
   }
   // The sections whose own name says men's ("Uomo", "Mens Knitwear"), as opposed to
   // ones a menu merely files under a men's heading: the surest men's labels there are.

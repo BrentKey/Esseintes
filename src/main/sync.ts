@@ -11,7 +11,7 @@ import { woocommerce } from './adapters/woocommerce'
 import { type NewAlert, wishlistAlerts } from './alerts'
 import { brandResolver } from './brands'
 import { settleColourways } from './colourways'
-import { classifyCategory, classifyGender, isKids } from './classify'
+import { classifyCategory, classifyGender, isKids, kidsLine } from './classify'
 import { colourName, describe } from './details'
 import * as db from './db'
 import { codeParts, PROFILE_VERSION, profileStore } from './profile'
@@ -87,6 +87,7 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
     const storeAlerts: NewAlert[] = []
 
     // Classify everything first so the store's overall mix can inform unlabelled items.
+    const kidsLineOf = kidsLine(store.name)
     const listed = fetched.products.filter(
       (raw) =>
         !NOT_A_PRODUCT.test(`${raw.productType} ${raw.title}`) &&
@@ -95,7 +96,8 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
         raw.images.length > 0 &&
         // Children's lines are never collected.
         !raw.kids &&
-        !isKids(raw.title, raw.productType, raw.tags.join(' '), urlPath(raw.url))
+        !isKids(raw.title, raw.productType, raw.tags.join(' '), urlPath(raw.url)) &&
+        !kidsLineOf?.(raw.title, raw.productType, raw.tags.join(' '), urlPath(raw.url))
     )
     // Lookbook pages and placeholders are only offered at review, in a group of their own.
     const products = listed.filter((raw) => !notForSale(raw))

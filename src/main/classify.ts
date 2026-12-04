@@ -139,6 +139,23 @@ export function isKids(...texts: string[]): boolean {
   return KIDS.test(normalize(texts.join(' ').replace(/[-/]/g, ' ')))
 }
 
+// Words in store names that don't name the brand.
+const STORE_FILLER = new Set(['the', 'and', 'of', 'a', 'an', 'kind', 'store', 'shop', 'official', 'online', 'web', 'site', 'company', 'studio', 'clothing'])
+
+/**
+ * A store's kids' line, named "Little", "Mini" or "Petit" plus the brand ("Little
+ * Guise" at A Kind of Guise), as a test over a product's words. Null when the
+ * store's name gives nothing to match.
+ */
+export function kidsLine(storeName: string): ((...texts: string[]) => boolean) | null {
+  const words = normalize(storeName)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 4 && !STORE_FILLER.has(w))
+  if (!words.length) return null
+  const line = new RegExp(`\\b(little|mini|petite?|piccol[oai]|kleine?|baby)\\s+(${words.join('|')})\\b`)
+  return (...texts) => line.test(normalize(texts.join(' ').replace(/[-/]/g, ' ')))
+}
+
 const INSPIRED_BY =
   /\b(inspired by|based on|modell?ed (on|after)|adapted from|borrowed from|taken from|references?|referencing|reproduc\w*|recreat\w*|reinterpret\w*)\s+(\S+\s+){0,4}?(mens|womens)\b/g
 const MEN = /\b(men|mens|man|male|menswear|homme|hommes|uomo|herren|him|gents?)\b/
@@ -161,6 +178,9 @@ export function classifyGender(
   // An explicit "Women's ..." in the title beats a store filing it under men.
   if (WOMEN.test(titleText) && !MEN.test(titleText)) return 'women'
   if (MEN.test(titleText) && !WOMEN.test(titleText)) return 'men'
+  // A title calling the piece unisex beats it being filed on one side's sections
+  // ("Unisex Corduroy Shorts" listed under Women). Tags are too loose to do the same.
+  if (UNISEX.test(titleText)) return 'unisex'
   // Found only in the store's men's or only its women's sections: that settles it
   // (BODE sells copies of men's pieces on its women's side, still typed "MENS").
   if (collectionHint === 'men' || collectionHint === 'women') return collectionHint
