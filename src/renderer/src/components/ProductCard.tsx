@@ -1,7 +1,7 @@
 import { memo, useState } from 'react'
 import type { Product } from '@shared/types'
 import { useData } from '../data'
-import { api, bestSitewidePromo, discountPercent, isRecent, sized } from '../lib'
+import { api, bestSitewidePromo, confirmUnsave, discountPercent, isRecent, sized } from '../lib'
 import { useNav } from '../nav'
 import { Heart } from './Icons'
 import { Price } from './Price'
@@ -34,6 +34,7 @@ export const ProductCard = memo(function ProductCard({
 
   async function toggle(e: React.MouseEvent) {
     e.stopPropagation()
+    if (!confirmUnsave({ ...product, favorite: fav })) return
     const next = await api.toggleFavorite(product.id)
     setFav(next)
     onFavorite?.(product, next)
@@ -53,6 +54,7 @@ export const ProductCard = memo(function ProductCard({
           <Heart filled={fav} />
         </button>
         <div className="card-badges">
+          {product.gone && <span className="badge badge-gone">No longer available</span>}
           {reduced ? <span className="badge badge-sale">Just reduced</span> : pct ? <span className="badge badge-sale">−{pct}%</span> : null}
           {!reduced && !pct && isNew && <span className="badge">{product.newColor ? 'New colour' : 'New'}</span>}
           {promo && <span className="badge badge-promo">Extra {promo.percent}%</span>}

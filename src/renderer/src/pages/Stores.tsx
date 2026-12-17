@@ -101,7 +101,7 @@ export function Stores() {
                   onClick={async () => {
                     if (
                       confirm(
-                        `Start over with ${s.name}?\n\nAll of its pieces are deleted (including any you saved, and their price history) and the store is read again. You’ll then choose what to keep, as when it was first added.`
+                        `Start over with ${s.name}?\n\nIts pieces and their price history are deleted and the store is read again. You’ll then choose what to keep, as when it was first added. Pieces you’ve saved are kept.`
                       )
                     ) {
                       await api.startOver(s.id)
@@ -114,7 +114,7 @@ export function Stores() {
                 <button
                   className="btn btn-small btn-ghost"
                   onClick={async () => {
-                    if (confirm(`Remove ${s.name} and all of its items?`)) {
+                    if (confirm(`Remove ${s.name} and all of its items?\n\nPieces you’ve saved from it are kept in your saved list, marked no longer available.`)) {
                       await api.removeStore(s.id)
                       refresh()
                     }

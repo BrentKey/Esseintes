@@ -9,6 +9,17 @@ declare global {
 export const api = window.api
 
 const formatters = new Map<string, Intl.NumberFormat>()
+/**
+ * Unsaving a piece the store no longer lists deletes it for good, so it asks first.
+ * True when it's fine to go ahead.
+ */
+export function confirmUnsave(p: Pick<Product, 'title' | 'storeName' | 'gone' | 'favorite'>): boolean {
+  if (!p.favorite || !p.gone) return true
+  return confirm(
+    `${p.title} is no longer available at ${p.storeName}.\n\nRemoving it from your saved pieces deletes it completely: you won’t be able to find it here or save it again. Remove it?`
+  )
+}
+
 export function money(amount: number, currency: string): string {
   // Cents only matter on small prices; larger ones read better rounded.
   const cents = amount < 100 && Math.round(amount * 100) % 100 !== 0

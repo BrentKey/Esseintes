@@ -168,6 +168,8 @@ export interface Product {
   priceDroppedAt: string | null
   previousPrice: number | null
   favorite: boolean
+  /** No longer listed by the store (or the store was removed); kept because it's saved. */
+  gone: boolean
 }
 
 export interface PricePoint {

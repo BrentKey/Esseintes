@@ -179,6 +179,7 @@ export function openDb(file: string) {
   ensureColumn('products', 'details', 'TEXT')
   ensureColumn('products', 'page_details', 'TEXT')
   ensureColumn('stores', 'price_hold', 'TEXT')
+  ensureColumn('stores', 'deleted_at', 'TEXT')
   runOnce('reset-price-history-2026-09-27', () => {
     // Earlier versions recorded prices from mis-read catalogues; start the history
     // again from each product's current price.
@@ -323,7 +324,7 @@ function rowToStore(r: any): Store {
 }
 
 export function listStores(): Store[] {
-  return (db.prepare(`${storeSelect} ORDER BY s.name COLLATE NOCASE`).all() as any[]).map(rowToStore)
+  return (db.prepare(`${storeSelect} WHERE s.deleted_at IS NULL ORDER BY s.name COLLATE NOCASE`).all() as any[]).map(rowToStore)
 }
 
 export function getStore(id: number): Store | null {
@@ -333,6 +334,16 @@ export function getStore(id: number): Store | null {
 
 /** New stores are held for review before anything reaches the feed. */
 export function insertStore(url: string, name: string, gender: StoreGender): Store {
+  // A store removed while it still had saved pieces comes back as itself, so those
+  // pieces reconnect when it's read again.
+  const removed = db.prepare('SELECT id FROM stores WHERE url = ? AND deleted_at IS NOT NULL').get(url) as { id: number } | undefined
+  if (removed) {
+    db.prepare(
+      `UPDATE stores SET deleted_at = NULL, enabled = 1, name = ?, review = 'reading', rules = NULL, new_groups = NULL,
+         profile = NULL, source = NULL, last_synced_at = NULL, last_error = NULL WHERE id = ?`
+    ).run(name, removed.id)
+    return getStore(removed.id)!
+  }
   const r = db.prepare("INSERT INTO stores (name, url, gender, created_at, review) VALUES (?, ?, ?, ?, 'reading')").run(name, url, gender, now())
   return getStore(Number(r.lastInsertRowid))!
 }
@@ -351,14 +362,23 @@ export function updateStore(id: number, patch: Record<string, unknown>) {
   return getStore(id)!
 }
 
+// Saved pieces are only ever removed by unsaving them: whatever happens to the
+// store, they stay (marked as no longer listed) for reference.
+const SAVED = 'id IN (SELECT product_id FROM favorites)'
+
+/** Deletes a store's pieces matching `where`, keeping saved ones as no longer listed. */
+function dropUnsaved(where: string, ...params: unknown[]) {
+  db.prepare(`UPDATE products SET removed_at = COALESCE(removed_at, ?) WHERE ${where} AND ${SAVED}`).run(now(), ...(params as any[]))
+  db.prepare(`DELETE FROM products WHERE ${where} AND NOT ${SAVED}`).run(...(params as any[]))
+}
+
 /**
- * Empties a store and sends it back for review: its pieces (with their saved
- * state and price history), its choices and anything held for review go.
+ * Empties a store and sends it back for review: its pieces (with their price
+ * history), its choices and anything held for review go. Saved pieces stay.
  */
 export function resetStore(id: number) {
   transaction(() => {
-    db.prepare('DELETE FROM favorites WHERE product_id IN (SELECT id FROM products WHERE store_id = ?)').run(id)
-    db.prepare('DELETE FROM products WHERE store_id = ?').run(id)
+    dropUnsaved('store_id = ?', id)
     db.prepare('DELETE FROM review_items WHERE store_id = ?').run(id)
     db.prepare(
       `UPDATE stores SET review = 'reading', rules = NULL, new_groups = NULL, profile = NULL, source = NULL,
@@ -418,10 +438,7 @@ export function feedGroupCounts(storeId: number): Map<string, number> {
 
 /** Drops a store's pieces in the given groups from the feed entirely. Run inside a transaction. */
 export function deleteGroups(storeId: number, keys: string[]) {
-  for (const key of keys) {
-    db.prepare('DELETE FROM favorites WHERE product_id IN (SELECT id FROM products WHERE store_id = ? AND group_key = ?)').run(storeId, key)
-    db.prepare('DELETE FROM products WHERE store_id = ? AND group_key = ?').run(storeId, key)
-  }
+  for (const key of keys) dropUnsaved('store_id = ? AND group_key = ?', storeId, key)
 }
 
 /** Moves a group of a store's pieces in the feed to another gender and/or category. */
@@ -434,8 +451,21 @@ export function relabelGroup(storeId: number, key: string, gender: string | null
   )
 }
 
+/**
+ * Removes a store. One with saved pieces is hidden instead, keeping those pieces
+ * (and reviving with them if the store is added again); its other pieces go.
+ */
 export function deleteStore(id: number) {
-  db.prepare('DELETE FROM stores WHERE id = ?').run(id)
+  const saved = db.prepare(`SELECT 1 FROM products WHERE store_id = ? AND ${SAVED} LIMIT 1`).get(id)
+  if (!saved) {
+    db.prepare('DELETE FROM stores WHERE id = ?').run(id)
+    return
+  }
+  transaction(() => {
+    dropUnsaved('store_id = ?', id)
+    db.prepare('DELETE FROM review_items WHERE store_id = ?').run(id)
+    db.prepare('UPDATE stores SET deleted_at = ?, enabled = 0 WHERE id = ?').run(now(), id)
+  })
 }
 
 // ---------- products (sync side) ----------
@@ -708,12 +738,13 @@ function rowToProduct(r: any): Product {
     priceDroppedAt: r.price_dropped_at,
     previousPrice: converted ? conv(r.previous_price) : r.previous_price,
     favorite: !!r.favorite,
+    gone: !!r.removed_at || !!r.store_deleted_at,
     favoriteSize: r.favorite_size ?? null
   }
 }
 
 const productSelect = `
-  SELECT p.*, s.name AS store_name, (f.product_id IS NOT NULL) AS favorite, f.size AS favorite_size
+  SELECT p.*, s.name AS store_name, s.deleted_at AS store_deleted_at, (f.product_id IS NOT NULL) AS favorite, f.size AS favorite_size
   FROM products p
   JOIN stores s ON s.id = p.store_id
   LEFT JOIN favorites f ON f.product_id = p.id`
@@ -723,7 +754,9 @@ type FacetKey = 'category' | 'store' | 'brand' | 'size'
 
 /** Baseline visibility: live products from enabled stores matching the gender preference. */
 function baseWhere(settings: Settings, wishlist = false): Where {
-  const w: Where = { sql: ['p.removed_at IS NULL', 's.enabled = 1'], params: [] }
+  // The saved list keeps everything saved, including pieces no longer listed and
+  // those from stores since hidden or removed.
+  const w: Where = { sql: wishlist ? ['1 = 1'] : ['p.removed_at IS NULL', 's.enabled = 1'], params: [] }
   // The wishlist shows everything saved, whatever the current filters, stock or hidden lists.
   if (!wishlist) {
     w.sql.push('p.available = 1')
@@ -841,7 +874,8 @@ export function queryProducts(q: ProductQuery): ProductPage {
   const settings = cachedSettings()
   const w = buildWhere(q, settings)
   const where = w.sql.join(' AND ')
-  const order = ORDER[q.sort ?? 'newest'] ?? ORDER.newest
+  // In the saved list, pieces no longer listed come last.
+  const order = (q.favoritesOnly ? '(p.removed_at IS NOT NULL OR s.deleted_at IS NOT NULL), ' : '') + (ORDER[q.sort ?? 'newest'] ?? ORDER.newest)
   const from = `FROM products p JOIN stores s ON s.id = p.store_id LEFT JOIN favorites f ON f.product_id = p.id WHERE ${where}`
   let total: number
   let rows: any[]
@@ -929,8 +963,8 @@ export function savePageFacts(id: string, facts: Partial<ProductFacts>) {
  */
 function modelColourways(r: any): ModelColourway[] {
   const siblings = (db
-    .prepare(`${productSelect} WHERE p.removed_at IS NULL AND ${r.model_key ? 'p.model_key = ?' : 'p.id = ?'} ORDER BY p.available DESC, p.position`)
-    .all(r.model_key ?? r.id) as any[]).map(rowToProduct)
+    .prepare(`${productSelect} WHERE (p.removed_at IS NULL OR p.id = ?) AND ${r.model_key ? 'p.model_key = ?' : 'p.id = ?'} ORDER BY p.available DESC, p.position`)
+    .all(r.id, r.model_key ?? r.id) as any[]).map(rowToProduct)
   const out: ModelColourway[] = []
   // A colour offered by several listings of a piece is still one colour.
   const seen = new Set<string>()
@@ -997,9 +1031,22 @@ export function markAlertsRead() {
 
 export function toggleFavorite(id: string): boolean {
   const exists = db.prepare('SELECT 1 FROM favorites WHERE product_id = ?').get(id)
-  if (exists) db.prepare('DELETE FROM favorites WHERE product_id = ?').run(id)
-  else db.prepare('INSERT INTO favorites (product_id, created_at) VALUES (?, ?)').run(id, now())
-  return !exists
+  if (!exists) {
+    db.prepare('INSERT INTO favorites (product_id, created_at) VALUES (?, ?)').run(id, now())
+    return true
+  }
+  transaction(() => {
+    db.prepare('DELETE FROM favorites WHERE product_id = ?').run(id)
+    // A piece no longer listed was only kept because it was saved: unsaving clears it
+    // completely, and a removed store goes with its last saved piece.
+    const p = db.prepare('SELECT p.store_id, p.removed_at, s.deleted_at FROM products p JOIN stores s ON s.id = p.store_id WHERE p.id = ?').get(id) as any
+    if (p && (p.removed_at || p.deleted_at)) {
+      db.prepare('DELETE FROM products WHERE id = ?').run(id)
+      if (p.deleted_at && !db.prepare('SELECT 1 FROM products WHERE store_id = ? LIMIT 1').get(p.store_id))
+        db.prepare('DELETE FROM stores WHERE id = ?').run(p.store_id)
+    }
+  })
+  return false
 }
 
 /** Saves (or re-saves) a product to the collection with the size to track. */

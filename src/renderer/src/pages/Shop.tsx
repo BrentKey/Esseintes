@@ -195,11 +195,16 @@ export function Shop({ title, subtitle, query }: { title: string; subtitle?: str
               {settings.onlyMySizes && <p className="muted small">“Only show my sizes” is on in Settings.</p>}
             </div>
           ) : (
-            <ProductGrid
-              products={items}
-              showSaved={query.favoritesOnly}
-              onFavorite={onFavorite}
-            />
+            <>
+              <ProductGrid products={favoritesOnly ? items.filter((p) => !p.gone) : items} showSaved={query.favoritesOnly} onFavorite={onFavorite} />
+              {favoritesOnly && items.some((p) => p.gone) && (
+                <section className="saved-gone">
+                  <h2 className="saved-gone-title">No longer available</h2>
+                  <p className="muted small">The store no longer lists these. They’re kept for reference until you remove them.</p>
+                  <ProductGrid products={items.filter((p) => p.gone)} showSaved onFavorite={onFavorite} />
+                </section>
+              )}
+            </>
           )}
           <div ref={sentinel} className="sentinel" />
         </div>

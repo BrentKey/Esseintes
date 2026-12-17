@@ -1680,3 +1680,27 @@ img {
   padding: 4px 8px;
   min-width: 260px;
 }
+
+/* ---------- saved pieces no longer listed ---------- */
+.badge-gone {
+  background: var(--ink-2);
+  color: var(--paper);
+}
+.notice-gone {
+  border-left: 3px solid var(--ink-3);
+}
+.saved-gone {
+  margin-top: 48px;
+}
+.saved-gone-title {
+  font-family: var(--serif);
+  font-weight: 400;
+  font-size: 22px;
+  margin: 0 0 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ink);
+}
+.saved-gone .card-media img {
+  filter: grayscale(0.6);
+  opacity: 0.85;
+}

@@ -5,7 +5,7 @@ import { Price } from '../components/Price'
 import { Lightbox } from '../components/Lightbox'
 import { ProductGrid } from '../components/ProductCard'
 import { useData } from '../data'
-import { api, bestSitewidePromo, compareSizes, looksForeign, money, sized, translateUrl } from '../lib'
+import { api, bestSitewidePromo, compareSizes, confirmUnsave, looksForeign, money, sized, translateUrl } from '../lib'
 import { useNav } from '../nav'
 
 export function Product({ id }: { id: string }) {
@@ -85,6 +85,7 @@ export function Product({ id }: { id: string }) {
   }
 
   async function toggleSaved() {
+    if (!confirmUnsave(p!)) return
     if (p!.favorite) await api.toggleFavorite(p!.id)
     else await api.saveFavorite(p!.id, size)
     setP({ ...p!, favorite: !p!.favorite, favoriteSize: p!.favorite ? null : size })
@@ -119,7 +120,13 @@ export function Product({ id }: { id: string }) {
           <h1 className="product-title">{p.title}</h1>
           <Price product={p} />
 
-          {!p.available && <div className="notice">Sold out at {p.storeName}</div>}
+          {p.gone ? (
+            <div className="notice notice-gone">
+              No longer available at {p.storeName}. Kept here because you saved it; the details are as last listed.
+            </div>
+          ) : (
+            !p.available && <div className="notice">Sold out at {p.storeName}</div>
+          )}
 
           {p.promotions.length > 0 && (
             <div className="notice notice-promo">
@@ -183,7 +190,7 @@ export function Product({ id }: { id: string }) {
 
           <div className="product-actions">
             <button className="btn btn-wide" onClick={() => api.openExternal(p.url)}>
-              Shop at {p.storeName} <External />
+              {p.gone ? `Last listed at ${p.storeName}` : `Shop at ${p.storeName}`} <External />
             </button>
             <button
               className={`btn btn-outline btn-icon ${p.favorite ? 'on' : ''}`}

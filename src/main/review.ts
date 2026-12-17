@@ -116,7 +116,9 @@ export function saveReview(storeId: number, rules: StoreRules) {
   if (store.review) {
     const { kept } = applyRules(db.heldForReview(storeId), rules, settings)
     db.transaction(() => {
-      kept.forEach((item, i) => db.upsertProduct({ ...item, position: i + 1 }, true, undefined))
+      // Saved pieces kept through a Start over are picked up again, not added twice.
+      const existing = db.existingProducts(storeId)
+      kept.forEach((item, i) => db.upsertProduct({ ...item, position: i + 1 }, true, existing.get(item.id)))
       db.clearReview(storeId)
       db.updateStore(storeId, { rules, review: null, newGroups: [] })
     })
