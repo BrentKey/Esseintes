@@ -16,7 +16,7 @@ import { colourName, describe } from './details'
 import * as db from './db'
 import { codeParts, PROFILE_VERSION, profileStore } from './profile'
 import { applyRules, groupKey } from './review'
-import { mapLimit } from './http'
+import { HttpError, mapLimit } from './http'
 import { refreshRates } from './currency'
 import { PRICE_HOLD_MS, priceShock } from './pricecheck'
 import { detectPromotions } from './promotions'
@@ -194,13 +194,15 @@ async function syncStore(store: Store, alerts: NewAlert[], pages: 'defer' | 'cac
     alerts.push(...storeAlerts)
 
     try {
-      db.replaceDetectedPromotions(store.id, await detectPromotions(store.url))
+      // A sale announced only for the other department isn't one for the user.
+      const otherSide = settings.gender === 'men' ? 'women' : settings.gender === 'women' ? 'men' : null
+      db.replaceDetectedPromotions(store.id, await detectPromotions(store.url, otherSide))
     } catch {
       /* homepage unreachable: keep previous promotions */
     }
     db.updateStore(store.id, { lastSyncedAt: new Date().toISOString(), lastError: null, currency, scope: settings.gender, source: fetched.source ?? null, profile })
   } catch (e) {
-    result.error = e instanceof Error ? e.message : String(e)
+    result.error = readableError(e)
     db.updateStore(store.id, { lastError: result.error })
   }
   return result
@@ -294,6 +296,26 @@ function toStored(store: Store, raw: RawProduct, id: string, currency: string, b
 
 // Requests made while a sync is running are queued; null means "all stores".
 let queued: Set<number> | null | undefined
+
+// What a store's failed read means, in words; the pieces it had stay as they were.
+const HTTP_MEANING: Record<number, string> = {
+  402: 'This shop is closed or paused (its online store isn’t active). Its pieces stay as they were.',
+  403: 'The store refused the request (it may block automated reading). Its pieces stay as they were.',
+  404: 'The store’s product listing wasn’t found; the shop may have moved or closed. Its pieces stay as they were.',
+  429: 'The store asked for fewer requests; it will be read again at the next refresh. Its pieces stay as they were.',
+  500: 'The store’s site had an error. Its pieces stay as they were; it will be tried again at the next refresh.',
+  502: 'The store’s site is down. Its pieces stay as they were; it will be tried again at the next refresh.',
+  503: 'The store’s site is down (often for maintenance). Its pieces stay as they were; it will be tried again at the next refresh.',
+  504: 'The store’s site didn’t answer in time. Its pieces stay as they were; it will be tried again at the next refresh.'
+}
+
+function readableError(e: unknown): string {
+  if (e instanceof HttpError) return HTTP_MEANING[e.status] ?? `The store’s site answered with an error (HTTP ${e.status}). Its pieces stay as they were.`
+  const msg = e instanceof Error ? e.message : String(e)
+  if (/ENOTFOUND|ERR_NAME_NOT_RESOLVED|getaddrinfo/i.test(msg)) return 'The store’s web address no longer resolves; the site may be gone. Its pieces stay as they were.'
+  if (/timeout|timed out|aborted/i.test(msg)) return 'The store’s site didn’t answer in time. Its pieces stay as they were; it will be tried again at the next refresh.'
+  return msg
+}
 
 /**
  * At launch, reads only stores not updated within the refresh interval (a store
