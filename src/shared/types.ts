@@ -287,12 +287,17 @@ export interface Settings {
 
 export type AlertKind = 'price-drop' | 'back-in-stock'
 
+/** How long an alert stays on the home page once it's been seen. */
+export const ALERT_SEEN_MS = 24 * 3_600_000
+
 export interface Alert {
   id: number
   kind: AlertKind
   message: string
   createdAt: string
   read: boolean
+  /** When it was first seen on the home page. */
+  seenAt: string | null
   product: Product
 }
 
@@ -363,6 +368,7 @@ export interface Api {
   listAlerts(): Promise<Alert[]>
   listCurrencies(): Promise<string[]>
   markAlertsRead(): Promise<void>
+  markAlertsSeen(ids: number[]): Promise<void>
   /** Fired when the user clicks a desktop notification. */
   onOpenProduct(cb: (id: string) => void): () => void
 }

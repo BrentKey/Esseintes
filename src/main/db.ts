@@ -17,6 +17,7 @@ import type {
   Store,
   StoreGender
 } from '@shared/types'
+import { ALERT_SEEN_MS } from '@shared/types'
 import { normalizeSize, sizeMatches } from './classify'
 
 let db: DatabaseSync
@@ -180,6 +181,9 @@ export function openDb(file: string) {
   ensureColumn('products', 'page_details', 'TEXT')
   ensureColumn('stores', 'price_hold', 'TEXT')
   ensureColumn('stores', 'deleted_at', 'TEXT')
+  ensureColumn('alerts', 'seen_at', 'TEXT')
+  // Alerts already cleared from the header's counter had been seen.
+  runOnce('alerts-seen-2026-12-27', () => db.exec('UPDATE alerts SET seen_at = created_at WHERE read = 1'))
   runOnce('reset-price-history-2026-09-27', () => {
     // Earlier versions recorded prices from mis-read catalogues; start the history
     // again from each product's current price.
@@ -1007,22 +1011,31 @@ export function insertAlerts(alerts: { productId: string; kind: AlertKind; messa
   for (const a of alerts) stmt.run(a.productId, a.kind, a.message, ts)
 }
 
+/** Alerts from the last 30 days, each until ALERT_SEEN_MS after it was first seen. */
 export function listAlerts(limit = 50): Alert[] {
   const rows = db
     .prepare(
-      `SELECT a.id AS alert_id, a.kind, a.message, a.created_at AS alert_created_at, a.read, p.*, s.name AS store_name, 1 AS favorite
+      `SELECT a.id AS alert_id, a.kind, a.message, a.created_at AS alert_created_at, a.read, a.seen_at, p.*, s.name AS store_name, 1 AS favorite
        FROM alerts a JOIN products p ON p.id = a.product_id JOIN stores s ON s.id = p.store_id
-       WHERE a.created_at > ? ORDER BY a.created_at DESC, a.id DESC LIMIT ?`
+       WHERE a.created_at > ? AND (a.seen_at IS NULL OR a.seen_at > ?) ORDER BY a.created_at DESC, a.id DESC LIMIT ?`
     )
-    .all(daysAgo(30), limit) as any[]
+    .all(daysAgo(30), new Date(Date.now() - ALERT_SEEN_MS).toISOString(), limit) as any[]
   return rows.map((r) => ({
     id: r.alert_id,
     kind: r.kind,
     message: r.message,
     createdAt: r.alert_created_at,
     read: !!r.read,
+    seenAt: r.seen_at ?? null,
     product: rowToProduct(r)
   }))
+}
+
+/** Notes when alerts were first seen on the home page; seeing them again doesn't restart the clock. */
+export function markAlertsSeen(ids: number[]) {
+  const stmt = db.prepare('UPDATE alerts SET seen_at = ? WHERE id = ? AND seen_at IS NULL')
+  const ts = now()
+  for (const id of ids) stmt.run(ts, id)
 }
 
 export function markAlertsRead() {

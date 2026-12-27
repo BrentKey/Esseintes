@@ -214,6 +214,7 @@ function registerIpc() {
   ipcMain.handle('alerts:list', () => db.listAlerts())
   ipcMain.handle('currencies:list', () => db.availableCurrencies())
   ipcMain.handle('alerts:read', () => db.markAlertsRead())
+  ipcMain.handle('alerts:seen', (_e, ids: number[]) => db.markAlertsSeen(ids))
 
   ipcMain.handle('sync:run', (_e, storeId?: number) => {
     void sync.runSync(storeId)

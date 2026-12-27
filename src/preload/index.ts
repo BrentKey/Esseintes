@@ -34,6 +34,7 @@ const api: Api = {
   listAlerts: () => ipcRenderer.invoke('alerts:list'),
   listCurrencies: () => ipcRenderer.invoke('currencies:list'),
   markAlertsRead: () => ipcRenderer.invoke('alerts:read'),
+  markAlertsSeen: (ids) => ipcRenderer.invoke('alerts:seen', ids),
   onOpenProduct: (cb) => {
     const handler = (_e: unknown, id: string) => cb(id)
     ipcRenderer.on('open-product', handler)

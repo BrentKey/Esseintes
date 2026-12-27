@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { Alert, HomeData } from '@shared/types'
+import { useEffect, useRef, useState } from 'react'
+import { ALERT_SEEN_MS, type Alert, type HomeData } from '@shared/types'
 import { ProductCard, ProductGrid } from '../components/ProductCard'
 import { ReviewNotice } from '../components/ReviewNotice'
 import { useData, useLiveVersion, useSync } from '../data'
@@ -87,16 +87,7 @@ export function Home() {
         </div>
       </section>
 
-      {data.alerts.length > 0 && (
-        <section className="section">
-          <SectionHead title="News from the Collection" action="View the collection" onAction={() => go({ page: 'shop', title: 'The Collection', query: { favoritesOnly: true } })} />
-          <div className="grid">
-            {dedupeAlerts(data.alerts).slice(0, 8).map((a) => (
-              <ProductCard key={a.id} product={a.product} note={`${a.message} · ${timeAgo(a.createdAt)}`} />
-            ))}
-          </div>
-        </section>
-      )}
+      {data.alerts.length > 0 && <CollectionNews alerts={data.alerts} onExpire={() => api.getHome().then(setData)} />}
 
       {data.promotions.length > 0 && (
         <section className="section">
@@ -160,6 +151,62 @@ export function Home() {
         </div>
       </section>
     </div>
+  )
+}
+
+/**
+ * Alerts on saved pieces. Each leaves a day after it was first seen: on screen,
+ * in a window that's in use (the app often refreshes unattended in the background).
+ */
+function CollectionNews({ alerts, onExpire }: { alerts: Alert[]; onExpire: () => void }) {
+  const { go } = useNav()
+  const section = useRef<HTMLElement>(null)
+  const shown = dedupeAlerts(alerts).slice(0, 8)
+  // An item's older alerts go with the one shown for it.
+  const onShow = new Set(shown.map((a) => a.product.id))
+  const unseen = alerts.filter((a) => !a.seenAt && onShow.has(a.product.id)).map((a) => a.id)
+  const unseenKey = unseen.join()
+
+  useEffect(() => {
+    if (!unseenKey) return
+    let visible = false
+    const check = () => {
+      if (!visible || !document.hasFocus()) return
+      stop()
+      api.markAlertsSeen(unseenKey.split(',').map(Number))
+    }
+    const observer = new IntersectionObserver(
+      ([e]) => {
+        visible = e.isIntersecting
+        check()
+      },
+      { threshold: 0.2 }
+    )
+    const stop = () => {
+      observer.disconnect()
+      window.removeEventListener('focus', check)
+    }
+    observer.observe(section.current!)
+    window.addEventListener('focus', check)
+    return stop
+  }, [unseenKey])
+
+  // With the app left open, reload when the next alert is due to leave.
+  const next = Math.min(...alerts.map((a) => (a.seenAt ? Date.parse(a.seenAt) : Date.now()))) + ALERT_SEEN_MS
+  useEffect(() => {
+    const timer = setTimeout(onExpire, Math.max(0, next - Date.now()) + 1000)
+    return () => clearTimeout(timer)
+  }, [alerts])
+
+  return (
+    <section ref={section} className="section">
+      <SectionHead title="News from the Collection" action="View the collection" onAction={() => go({ page: 'shop', title: 'The Collection', query: { favoritesOnly: true } })} />
+      <div className="grid">
+        {shown.map((a) => (
+          <ProductCard key={a.id} product={a.product} note={`${a.message} · ${timeAgo(a.createdAt)}`} />
+        ))}
+      </div>
+    </section>
   )
 }
 
